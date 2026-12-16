@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Code Kitchen
 
-## Getting Started
+A coding game set in a restaurant. The menu is the frontend, the waiter is the API
+and the kitchen is the backend. Pick JavaScript, Python, Java, C++ or C#, then
+finish three timed levels while the restaurant reacts to your code.
 
-First, run the development server:
+## Run it
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000. To check a release: `npm run lint && npm run build`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Where things are
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| File | What it does |
+| --- | --- |
+| `app/page.tsx` | Screens, timer, level flow |
+| `app/game/levels.ts` | Levels, starter code, answers and checks |
+| `app/game/interpreter.ts` | Runs player code |
+| `app/game/RestaurantScene.tsx` | The animated restaurant |
+| `app/game/CodeEditor.tsx` | CodeMirror editor |
 
-## Learn More
+## About the languages
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Player code is not compiled. `interpreter.ts` understands a small subset of each
+language (functions, variables, `if`, loops, text and numbers), does not check
+types, and stops endless loops. To add a level, add an entry to `LEVELS` with
+starter code and an answer for every language.
