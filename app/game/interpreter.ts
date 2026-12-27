@@ -32,13 +32,13 @@ type Expr =
   | { t: "ternary"; test: Expr; yes: Expr; no: Expr };
 
 type Stmt =
-  | { t: "expr"; expr: Expr }
+  | { t: "expr"; expr: Expr; line?: number }
   | { t: "assign"; target: Expr; op: string; value: Expr; declare: boolean; line: number }
-  | { t: "if"; test: Expr; then: Stmt[]; other: Stmt[] }
+  | { t: "if"; test: Expr; then: Stmt[]; other: Stmt[]; line?: number }
   | { t: "loop"; init: Stmt[]; test: Expr | null; update: Stmt[]; body: Stmt[]; line: number }
-  | { t: "return"; value: Expr | null }
-  | { t: "jump"; kind: "break" | "continue" }
-  | { t: "block"; body: Stmt[] };
+  | { t: "return"; value: Expr | null; line?: number }
+  | { t: "jump"; kind: "break" | "continue"; line?: number }
+  | { t: "block"; body: Stmt[]; line?: number };
 
 type Func = { params: string[]; body: Stmt[] };
 export type Program = { lang: Lang; funcs: Map<string, Func> };
@@ -317,12 +317,13 @@ class Parser {
   }
 
   private ifStatement(): Stmt {
+    const line = this.tokens[this.pos - 1].line; // the "if" or "elif" just read
     const test = this.condition();
     const then = this.py ? this.suite() : this.body();
     let other: Stmt[] = [];
     if (this.py && this.eat("elif")) other = [this.ifStatement()];
     else if (this.eat("else")) other = this.py ? this.suite() : this.body();
-    return { t: "if", test, then, other };
+    return { t: "if", test, then, other, line };
   }
 
   private statement(): Stmt {
@@ -403,7 +404,7 @@ class Parser {
       const bare =
         this.is(";") || this.is("}") || this.tok.kind === "newline" || this.tok.kind === "eof" ||
         (this.lang === "javascript" && this.tok.nl);
-      return { t: "return", value: bare ? null : this.expr() };
+      return { t: "return", value: bare ? null : this.expr(), line };
     }
     if (this.eat("break")) return { t: "jump", kind: "break" };
     if (this.eat("continue")) return { t: "jump", kind: "continue" };
@@ -429,7 +430,7 @@ class Parser {
     }
     if (declare && !this.py)
       return { t: "assign", target, op: "=", value: { t: "lit", value: null }, declare, line };
-    return { t: "expr", expr: target };
+    return { t: "expr", expr: target, line };
   }
 
   expr(): Expr {
@@ -543,6 +544,24 @@ export function parse(src: string, lang: Lang): Program {
   return new Parser(tokenize(src, lang), lang).program();
 }
 
+/** What one executed line did. Used to explain a player's code step by step. */
+export type Reading = { label: string; value: Value };
+export type Condition = { text: string; result: boolean; filled?: string; reads: Reading[] };
+export type TraceStep = {
+  line: number;
+  kind: "assign" | "if" | "return";
+  target?: string; // assign: what is being set, e.g. req.method
+  declare?: boolean;
+  op?: string; // "=", "+=" ...
+  before?: Value; // assign: the old value (undefined when it is new)
+  value?: Value; // assign: the new value, return: the value handed back
+  shape?: "literal" | "template" | "read" | "other"; // how the right-hand side is written
+  reads?: Reading[]; // names and fields the line looked at, with their values right then
+  cond?: Condition; // if, or a ? : on the line
+  chose?: "yes" | "no"; // for a ? : choice
+  hasElse?: boolean;
+};
+
 class Return {
   constructor(public value: Value) {}
 }
@@ -562,7 +581,7 @@ function show(v: Value, lang: Lang): string {
 }
 
 /** Calls one of the player's functions. Objects passed in may be changed by it. */
-export function call(program: Program, name: string, args: Value[]): Value {
+export function call(program: Program, name: string, args: Value[], trace?: (step: TraceStep) => void): Value {
   const { lang, funcs } = program;
   const javaLike = lang === "java";
   const typedInts = lang === "java" || lang === "cpp" || lang === "csharp";
@@ -596,6 +615,7 @@ export function call(program: Program, name: string, args: Value[]): Value {
 
   const exec = (s: Stmt, scope: Map<string, Value>) => {
     tick();
+    const note = trace && s.line !== undefined ? observe(s, scope) : null;
     switch (s.t) {
       case "expr":
         evaluate(s.expr, scope);
@@ -637,8 +657,104 @@ export function call(program: Program, name: string, args: Value[]): Value {
           if (!Object.hasOwn(obj, prop)) throw new CodeError(`There is no field called "${prop}".`, s.line);
           obj[prop] = value;
         }
+        if (note) note(scope);
       }
     }
+  };
+
+  // Describes a line just before it runs; for an assignment, the result is added afterwards.
+  const observe = (s: Stmt, scope: Map<string, Value>): ((after: Map<string, Value>) => void) | null => {
+    try {
+      const line = s.line!;
+      if (s.t === "if") {
+        trace!({ line, kind: "if", cond: condition(s.test, scope), hasElse: s.other.length > 0 });
+      } else if (s.t === "return" && s.value) {
+        const info = describe(s.value, scope);
+        trace!({ line, kind: "return", value: evaluate(s.value, scope), ...info });
+      } else if (s.t === "assign") {
+        const label = text(s.target);
+        if (label.startsWith("#")) return null;
+        const info = describe(s.value, scope);
+        const before = peek(s.target, scope);
+        return (after) => {
+          try {
+            trace!({ line, kind: "assign", target: label, declare: s.declare, op: s.op, before, value: peek(s.target, after), ...info });
+          } catch {
+            /* explaining must never break the game */
+          }
+        };
+      }
+    } catch {
+      /* explaining must never break the game */
+    }
+    return null;
+  };
+
+  const peek = (target: Expr, scope: Map<string, Value>): Value | undefined => {
+    try {
+      return evaluate(target, scope);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const text = (e: Expr): string => {
+    switch (e.t) {
+      case "lit": return typeof e.value === "string" ? JSON.stringify(e.value) : String(e.value);
+      case "tpl": return "text with values inside";
+      case "name": return e.name;
+      case "member": return `${text(e.obj)}.${e.prop}`;
+      case "call": return `${text(e.callee)}(${e.args.map(text).join(", ")})`;
+      case "unary": return `${e.op}${text(e.arg)}`;
+      case "binary": return `${text(e.left)} ${e.op} ${text(e.right)}`;
+      case "ternary": return `${text(e.test)} ? ${text(e.yes)} : ${text(e.no)}`;
+    }
+  };
+
+  const reads = (e: Expr, scope: Map<string, Value>, out: Reading[]) => {
+    switch (e.t) {
+      case "name":
+      case "member": {
+        const label = text(e);
+        const value = peek(e, scope);
+        if (value !== undefined && !out.some((r) => r.label === label)) out.push({ label, value });
+        return;
+      }
+      case "tpl": e.parts.forEach((p) => typeof p !== "string" && reads(p, scope, out)); return;
+      case "call":
+        if (e.callee.t === "member") reads(e.callee.obj, scope, out);
+        e.args.forEach((a) => reads(a, scope, out));
+        return;
+      case "unary": reads(e.arg, scope, out); return;
+      case "binary": reads(e.left, scope, out); reads(e.right, scope, out); return;
+      case "ternary": reads(e.test, scope, out); reads(e.yes, scope, out); reads(e.no, scope, out); return;
+      default: return;
+    }
+  };
+
+  const quote = (v: Value | undefined) => (typeof v === "string" ? JSON.stringify(v) : show(v ?? null, lang));
+
+  const condition = (e: Expr, scope: Map<string, Value>): Condition => {
+    const out: Reading[] = [];
+    reads(e, scope, out);
+    let filled: string | undefined;
+    if (e.t === "binary") {
+      const l = peek(e.left, scope);
+      const r = peek(e.right, scope);
+      if (l !== undefined && r !== undefined) filled = `${quote(l)} ${e.op} ${quote(r)}`;
+    }
+    return { text: text(e), result: truthy(evaluate(e, scope)), filled, reads: out };
+  };
+
+  const describe = (e: Expr, scope: Map<string, Value>) => {
+    const out: Reading[] = [];
+    reads(e, scope, out);
+    const shape: TraceStep["shape"] = e.t === "lit" ? "literal" : e.t === "tpl" ? "template" : e.t === "name" || e.t === "member" ? "read" : "other";
+    if (e.t === "ternary") {
+      const cond = condition(e.test, scope);
+      return { reads: out, shape, cond, chose: cond.result ? ("yes" as const) : ("no" as const) };
+    }
+    return { reads: out, shape };
   };
 
   const truthy = (v: Value) => !!v;

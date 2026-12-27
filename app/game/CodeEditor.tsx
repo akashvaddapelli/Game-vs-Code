@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { basicSetup } from "codemirror";
-import { EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
@@ -21,10 +21,16 @@ type Props = {
   lang: Lang;
   onChange: (code: string) => void;
   onSubmit: () => void;
+  readOnly: boolean;
 };
 
+const lock = (readOnly: boolean) => [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
+
 /** Remount (with a React key) to load different starter code. */
-export default function CodeEditor({ initialCode, lang, onChange, onSubmit }: Props) {
+export default function CodeEditor({ initialCode, lang, onChange, onSubmit, readOnly }: Props) {
+  const editor = useRef<EditorView>(null);
+  const [access] = useState(() => new Compartment());
+  const locked = useRef(readOnly);
   const host = useRef<HTMLDivElement>(null);
   const handlers = useRef({ onChange, onSubmit });
 
@@ -38,6 +44,7 @@ export default function CodeEditor({ initialCode, lang, onChange, onSubmit }: Pr
       state: EditorState.create({
         doc: initialCode,
         extensions: [
+          access.of(lock(locked.current)),
           Prec.highest(
             keymap.of([{ key: "Mod-Enter", run: () => (handlers.current.onSubmit(), true) }]),
           ),
@@ -59,8 +66,14 @@ export default function CodeEditor({ initialCode, lang, onChange, onSubmit }: Pr
         ],
       }),
     });
+    editor.current = view;
     return () => view.destroy();
-  }, [initialCode, lang]);
+  }, [initialCode, lang, access]);
 
-  return <div ref={host} className="editor" />;
+  useEffect(() => {
+    locked.current = readOnly;
+    editor.current?.dispatch({ effects: access.reconfigure(lock(readOnly)) });
+  }, [readOnly, access]);
+
+  return <div ref={host} className={readOnly ? "editor locked" : "editor"} />;
 }
